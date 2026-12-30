@@ -1,0 +1,50 @@
+{
+  "name": "LendLoop Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## LendLoop error workflow\n\nAttach this workflow as the **Error Workflow** on:\n- LendLoop Request Notification\n- LendLoop Overdue Reminders\n\nFailed runs stay visible in n8n Executions. This workflow logs a structured error and never swallows the failure.\n\nNo secrets belong in this JSON.",
+        "height": 280,
+        "width": 420
+      },
+      "id": "note-error",
+      "name": "Setup notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 320]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst execution = item.execution ?? {};\nconst workflow = item.workflow ?? {};\nconst error = execution.error ?? item.error ?? {};\n\nconst summary = {\n  source: 'lendloop-error-workflow',\n  workflowName: workflow.name ?? 'unknown',\n  workflowId: workflow.id ?? null,\n  executionId: execution.id ?? null,\n  lastNode: execution.lastNodeExecuted ?? null,\n  message: error.message ?? 'Unknown n8n failure',\n  failedAt: new Date().toISOString(),\n};\n\nconsole.error(JSON.stringify(summary));\nreturn [{ json: summary }];"
+      },
+      "id": "log-error",
+      "name": "Log visible failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 320]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{ "node": "Log visible failure", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {},
+  "versionId": "lendloop-error-handler-v1",
+  "tags": []
+}

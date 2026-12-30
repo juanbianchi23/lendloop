@@ -1,0 +1,130 @@
+{
+  "name": "LendLoop Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Request notification\n\n1. Keep this workflow inactive until the HMAC secret is set.\n2. Set `LENDLOOP_WEBHOOK_SECRET` in the n8n environment. Do not paste it into a node.\n3. Copy the production webhook URL into Convex as `N8N_REQUEST_WEBHOOK_URL`.\n4. Attach **LendLoop Error Handler** as the error workflow.\n5. Activate the workflow.\n\nThe webhook verifies `HMAC-SHA256(timestamp + '.' + rawBody)` and rejects stale timestamps. Notifications are mocked with a log line so the take-home runs without email/Slack credentials.",
+        "height": 360,
+        "width": 460
+      },
+      "id": "note-request",
+      "name": "Setup notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, -40]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "webhook-request",
+      "name": "Receive signed request event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 360],
+      "webhookId": "lendloop-request"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = item.json.headers ?? {};\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\n\nif (!secret) {\n  return [{ json: { accepted: false, reason: 'missing_secret', statusCode: 503 } }];\n}\n\nfunction header(name) {\n  const value = headers[name] ?? headers[name.toLowerCase()];\n  return typeof value === 'string' ? value : '';\n}\n\nfunction rawBody() {\n  const binary = item.binary && item.binary.data;\n  if (binary && binary.data) {\n    return Buffer.from(binary.data, 'base64').toString('utf8');\n  }\n  if (typeof item.json.rawBody === 'string') {\n    return item.json.rawBody;\n  }\n  return JSON.stringify(item.json.body ?? {});\n}\n\nconst timestamp = header('x-lendloop-timestamp');\nconst signature = header('x-lendloop-signature').trim().toLowerCase();\nconst body = rawBody();\nconst now = Math.floor(Date.now() / 1000);\nconst timestampOk = /^[0-9]{1,12}$/.test(timestamp) && Math.abs(now - Number(timestamp)) <= 300;\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + body).digest('hex');\n\nlet mismatch = expected.length === signature.length ? 0 : 1;\nconst length = Math.max(expected.length, signature.length);\nfor (let i = 0; i < length; i += 1) {\n  mismatch |= (expected.charCodeAt(i) || 0) ^ (signature.charCodeAt(i) || 0);\n}\n\nconst accepted = timestampOk && mismatch === 0;\nlet payload = {};\ntry {\n  payload = JSON.parse(body);\n} catch (error) {\n  return [{ json: { accepted: false, reason: 'invalid_json', statusCode: 400 } }];\n}\n\nreturn [{\n  json: {\n    accepted,\n    reason: accepted ? null : (!timestampOk ? 'stale_timestamp' : 'invalid_signature'),\n    statusCode: accepted ? 200 : 401,\n    eventId: payload.eventId ?? header('x-lendloop-event-id'),\n    eventType: payload.eventType ?? null,\n    status: payload.status ?? null,\n    toolName: payload.toolName ?? null,\n    startDate: payload.startDate ?? null,\n    endDate: payload.endDate ?? null,\n    recipientRole: payload.recipientRole ?? null,\n    recipientDisplayName: payload.recipientDisplayName ?? null,\n    recipientEmail: payload.recipientEmail ?? null,\n  }\n}];"
+      },
+      "id": "verify-request",
+      "name": "Verify HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.accepted }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-authentic",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [520, 360]
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $input.first().json;\nconst recipient = event.recipientDisplayName || 'neighbor';\nconst tool = event.toolName || 'a tool';\nconst status = event.status || 'updated';\nconst channel = event.recipientEmail ? 'email' : 'log';\n\nlet message;\nif (event.eventType === 'request.created') {\n  message = `Hi ${recipient}, a neighbor asked to borrow ${tool} from ${event.startDate} to ${event.endDate}.`;\n} else {\n  message = `Hi ${recipient}, the request for ${tool} is now ${status}.`;\n}\n\nconst notification = {\n  channel,\n  to: event.recipientEmail,\n  recipientRole: event.recipientRole,\n  eventId: event.eventId,\n  message,\n  mocked: true,\n  sentAt: new Date().toISOString(),\n};\n\nconsole.log(JSON.stringify({ source: 'lendloop-request-notification', ...notification }));\nreturn [{ json: notification }];"
+      },
+      "id": "mock-notify",
+      "name": "Mock notify recipient",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 260],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, eventId: $json.eventId, mocked: true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-ok",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1040, 260]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'unauthorized' } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-401",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [780, 480]
+    }
+  ],
+  "connections": {
+    "Receive signed request event": {
+      "main": [[{ "node": "Verify HMAC", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC": {
+      "main": [[{ "node": "Signature valid?", "type": "main", "index": 0 }]]
+    },
+    "Signature valid?": {
+      "main": [
+        [{ "node": "Mock notify recipient", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mock notify recipient": {
+      "main": [[{ "node": "Respond 200", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {},
+  "versionId": "lendloop-request-notification-v1",
+  "tags": []
+}
